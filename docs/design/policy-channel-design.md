@@ -304,6 +304,13 @@ arrived. And it does not replace a working set with an older one when a fetch fa
 half-published revision leaves the board on the gait it had, and the pin is retried at the next
 update.
 
+The one set at the pin it does fetch for is its own fallback. A revision without a reachable
+manifest gets the list this release knows, recorded at the pin like any other, and a set installed
+from a manifest always carries that manifest beside it — so a `seed-<pin>` with none is the
+fallback, and each run asks for the manifest once. If it arrives, the whole set replaces the
+fallback in place; if not, the fallback stays as it is. Without that, one failed manifest fetch
+would leave the policies only the manifest names missing until the pin moved.
+
 Nothing is signed, and that follows §2 rather than contradicting it: this is the same download a
 person could make, into a directory `robotd` shape-checks everything out of. The shape gate is
 also what catches a truncated file, which is why no hashes are pinned here to go stale on every

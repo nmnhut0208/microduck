@@ -88,6 +88,7 @@ write_source() {
 
 target="releases/seed-${POLICY_VERSION}"
 live="$(readlink "${POLICY_ROOT}/current" 2>/dev/null || true)"
+repair=no
 
 # **An installed set is never moved backwards, and only ours is moved at all.** The pin is a
 # minimum — what a board with nothing gets, and the oldest set this daemon's defaults load —
@@ -127,10 +128,22 @@ if [ -n "$live" ]; then
     have="$(number_of "$have_version")"
     want="$(number_of "$POLICY_VERSION")"
     if [ "$have_repo" != "$POLICY_REPO" ] || [ -z "$have" ] || [ -z "$want" ] \
-        || [ "$have" -ge "$want" ]; then
+        || [ "$have" -gt "$want" ]; then
         exit 0
     fi
-    echo "seed-policies: ${have_version} is below the ${POLICY_VERSION} this daemon needs; moving up" >&2
+    if [ "$have" -eq "$want" ]; then
+        # At the pin is done — unless it is our own seed with no manifest beside it, which is the
+        # fallback below: what a failed manifest fetch installed, not the revision's set. Its
+        # record says the pin all the same, so without this it would never be completed. One
+        # manifest request decides; if it still fails, the set is kept as it is.
+        if [ "$live" != "$target" ] || [ -f "${POLICY_ROOT}/${live}/manifest.json" ]; then
+            exit 0
+        fi
+        repair=yes
+        echo "seed-policies: ${POLICY_VERSION} was installed without its manifest; retrying it" >&2
+    else
+        echo "seed-policies: ${have_version} is below the ${POLICY_VERSION} this daemon needs; moving up" >&2
+    fi
 fi
 
 staging="${POLICY_ROOT}/releases/.staging"
@@ -149,6 +162,11 @@ if curl $CURL_OPTS -o "${staging}/manifest.json" "${POLICY_BASE_URL}/manifest.js
 else
     rm -f "${staging}/manifest.json"
     POLICY_FILES=""
+fi
+if [ -z "$POLICY_FILES" ] && [ "$repair" = yes ]; then
+    rm -rf "$staging"
+    echo "seed-policies: still no manifest for ${POLICY_VERSION}; keeping the set installed" >&2
+    exit 0
 fi
 if [ -z "$POLICY_FILES" ]; then
     echo "seed-policies: no manifest in ${POLICY_VERSION}; taking the set this release knows" >&2
@@ -189,9 +207,29 @@ chmod 644 "$staging"/*.onnx 2>/dev/null || true
 
 write_source "$staging" "${POLICY_VERSION}"
 
-rm -rf "${POLICY_ROOT:?}/${target}"
-mv "$staging" "${POLICY_ROOT}/${target}" \
-    || { echo "seed-policies: cannot install into ${target}" >&2; exit 0; }
+if [ "$repair" = yes ]; then
+    # `current` already points at `target`, so the fallback is renamed aside and the complete set
+    # renamed into its place: two renames apart, never a directory being deleted under `current`,
+    # and a failure puts the fallback back.
+    aside="${POLICY_ROOT}/releases/.replaced"
+    rm -rf "$aside"
+    if ! mv "${POLICY_ROOT}/${target}" "$aside"; then
+        rm -rf "$staging"
+        echo "seed-policies: cannot replace ${target}; keeping it" >&2
+        exit 0
+    fi
+    if ! mv "$staging" "${POLICY_ROOT}/${target}"; then
+        mv "$aside" "${POLICY_ROOT}/${target}" || true
+        rm -rf "$staging"
+        echo "seed-policies: cannot install into ${target}; keeping the set installed" >&2
+        exit 0
+    fi
+    rm -rf "$aside"
+else
+    rm -rf "${POLICY_ROOT:?}/${target}"
+    mv "$staging" "${POLICY_ROOT}/${target}" \
+        || { echo "seed-policies: cannot install into ${target}" >&2; exit 0; }
+fi
 
 # `current -> releases/<something>`, relative to the directory the link is in, which is the layout
 # the updater already uses and swaps (docs/design/updater-design.md §7.1). Relative and not

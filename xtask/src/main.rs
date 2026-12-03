@@ -1684,6 +1684,73 @@ mod tests {
         assert_eq!(seed(&root, "v1", None), first);
     }
 
+    /// **A fallback install at the pin is not the pinned set, and the next run completes it.**
+    ///
+    /// From `duck-sim`: one failed manifest fetch installed the fallback list as `seed-<pin>`
+    /// with a record saying the pin, and every later run saw "already at the pin" and fetched
+    /// nothing, so the files only the manifest names never arrived. A set installed from a
+    /// manifest carries that manifest; one without is retried — and kept as it is when the
+    /// manifest is still out of reach, because a working fallback beats nothing.
+    #[test]
+    fn a_fallback_set_at_the_pin_is_completed_once_the_manifest_is_reachable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("policies");
+        std::fs::create_dir_all(&root).unwrap();
+
+        // The manifest fetch fails: the fallback list is what gets installed.
+        let without_manifest = tmp.path().join("hub-down");
+        fake_hub(&without_manifest, "fallback");
+        let (link, content) = seed(&root, "v1", Some(&without_manifest));
+        assert_eq!(link.as_deref(), Some("releases/seed-v1"));
+        assert_eq!(content.as_deref(), Some("fallback-velstand.onnx"));
+        assert!(!root.join("current/manifest.json").exists());
+
+        // Still unreachable: the fallback stays exactly where it is.
+        let kept = seed(&root, "v1", None);
+        assert_eq!(kept, (link.clone(), content.clone()));
+
+        // The Hub is back, with a manifest naming one policy the fallback list does not.
+        let hub = tmp.path().join("hub");
+        fake_hub(&hub, "hub");
+        std::fs::write(hub.join("extra.onnx"), "hub-extra.onnx").unwrap();
+        let mut files: Vec<serde_json::Value> = policies_robotd_expects()
+            .into_iter()
+            .chain(["extra.onnx".to_owned()])
+            .map(|f| serde_json::json!({ "file": f }))
+            .collect();
+        files.sort_by_key(|v| v["file"].as_str().unwrap().to_owned());
+        std::fs::write(
+            hub.join("manifest.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "policies": files,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let (link, content) = seed(&root, "v1", Some(&hub));
+        assert_eq!(link.as_deref(), Some("releases/seed-v1"));
+        assert_eq!(content.as_deref(), Some("hub-velstand.onnx"));
+        assert!(root.join("current/manifest.json").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("current/extra.onnx")).ok(),
+            Some("hub-extra.onnx".to_owned()),
+            "the policy only the manifest names has arrived"
+        );
+        let record = std::fs::read_to_string(root.join("current/.source")).unwrap();
+        assert!(record.contains("version=v1"), "{record}");
+        let left: Vec<String> = std::fs::read_dir(root.join("releases"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, vec!["seed-v1".to_owned()], "nothing left behind");
+
+        // Complete now: the next run touches no network.
+        assert_eq!(seed(&root, "v1", None), (link, content));
+    }
+
     /// **A set installed before the provenance record existed must gain one.**
     ///
     /// From a board: the fast path — the pinned set is already installed, so no network — exits
